@@ -43,16 +43,8 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: firmina-${{ matrix.os }}
+          name: sicra-tools_${{ matrix.os }}
           path: |
-            target/release/sicra-tools
-            target/release/sicra-tools.exe
-
-      - name: Create release
-        uses: softprops/action-gh-release@v3
-        if: github.ref_type == 'tag'
-        with:
-          files: |
             target/release/sicra-tools
             target/release/sicra-tools.exe
 
