@@ -45,3 +45,11 @@ jobs:
           path: |
             target/release/sicra-tools
             target/release/sicra-tools.exe
+
+      - name: Upload artifacts
+        uses: softprops/action-gh-release@v3
+        if: github.ref_type == 'tag'
+        with:
+          files: |
+            Release.txt
+            LICENSE
