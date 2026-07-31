@@ -1,64 +1,112 @@
 use std::path::Path;
 
-use crate::domain::*;
-use const_format::concatcp;
+use crate::{DocumentIdentifier, domain::*};
 use futures_util::{StreamExt, future::join_all};
 use indicatif::ProgressBar;
 use reqwest::{Client, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
-const ORGANIZATION:&str = "placeholder";
-const DOMAIN: &str = concatcp!(ORGANIZATION,".sicraweb.maggioli.cloud");
-const BASE_URL: &str = concatcp!("https://", DOMAIN, "/");
-const LOGIN: &str = concatcp!(BASE_URL, "client/services/aut_web/api/session/login/");
-const SEARCH: &str = concatcp!(BASE_URL, "client/services/doc_web/api/documenti/ricerca/");
-const ATTACHMENTS: &str = concatcp!(
-    BASE_URL,
-    "client/services/doc_web/api/core/collegati/readMaster"
-);
-const TICKET: &str = concatcp!(
-    BASE_URL,
-    "client/services/rep_web/api/fileUtils/generateDownloadTicket/"
-);
-const DOWNLOAD: &str = concatcp!(BASE_URL, "client/services/rep_web/api/fileUtils/download/");
+const BASE_URL_TEMPLATE: &str = "https://{organization}.sicraweb.maggioli.cloud/";
+const LOGIN_SUFFIX: &str = "client/services/aut_web/api/session/login/";
+const PROT_SEARCH_SUFFIX: &str = "client/services/doc_web/api/documenti/ricerca/";
+const DET_SEARCH_SUFFIX: &str = "client/services/dlb_web/api/ricercaDetermine/grid/";
+const DEL_SEARCH_SUFFIX: &str = "client/services/dlb_web/api/ricercaVerbali/grid/";
+const ATTACHMENTS_SUFFIX: &str = "client/services/doc_web/api/core/collegati/readMaster";
+const TICKET_SUFFIX: &str = "client/services/rep_web/api/fileUtils/generateDownloadTicket/";
+const DOWNLOAD_SUFFIX: &str = "client/services/rep_web/api/fileUtils/download/";
 
 #[derive(Debug, Serialize)]
 struct LoginPost {
-    #[serde(flatten)]
-    credentials: Credentials,
+    username: String,
+    password: String,
     alias: String,
 }
 
-impl From<Credentials> for LoginPost {
-    fn from(value: Credentials) -> Self {
-        let domain = DOMAIN
-            .split('.')
-            .next()
-            .expect("Domain name needs to have at least a dot...");
-        LoginPost {
-            credentials: value,
-            alias: format!("{domain}_web"),
+#[derive(Debug, Serialize)]
+struct ProtSearchPost {
+    #[serde(rename = "numProtIni")]
+    num_prot_ini: DocNumber,
+    #[serde(rename = "numProtFin")]
+    num_prot_fin: DocNumber,
+    #[serde(rename = "annoProt")]
+    anno_prot: Year,
+}
+
+impl ProtSearchPost {
+    fn from(doc_id: &DocumentIdentifier) -> Self {
+        Self {
+            num_prot_ini: doc_id.number,
+            num_prot_fin: doc_id.number,
+            anno_prot: doc_id.year,
         }
     }
 }
 
 #[derive(Debug, Serialize)]
-struct SearchPost {
-    #[serde(rename = "numProtIni")]
-    num_prot_ini: ProtNumber,
-    #[serde(rename = "numProtFin")]
-    num_prot_fin: ProtNumber,
-    #[serde(rename = "annoProt")]
-    anno_prot: Year,
+struct DetSearchPost {
+    #[serde(rename = "numGenIni")]
+    num_gen_ini: DocNumber,
+    #[serde(rename = "numGenFin")]
+    num_gen_fin: DocNumber,
+    #[serde(rename = "annoGen")]
+    anno_gen: Year,
+    #[serde(rename = "tipoAtto")]
+    tipo_atto: u8,
+    #[serde(rename = "take")]
+    take: u8,
+    #[serde(rename = "skip")]
+    skip: u8,
 }
 
-impl SearchPost {
-    fn from(year: Year, prot_num: ProtNumber) -> Self {
+impl DetSearchPost {
+    fn from(doc_id: &DocumentIdentifier) -> Self {
         Self {
-            num_prot_ini: prot_num,
-            num_prot_fin: prot_num,
-            anno_prot: year,
+            num_gen_ini: doc_id.number,
+            num_gen_fin: doc_id.number,
+            anno_gen: doc_id.year,
+            tipo_atto: 3,
+            take: 1,
+            skip: 0,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct DelSearchPost {
+    #[serde(rename = "numGenIni")]
+    num_gen_ini: DocNumber,
+    #[serde(rename = "numGenFin")]
+    num_gen_fin: DocNumber,
+    #[serde(rename = "annoNumGenerale")]
+    anno_gen: Year,
+    #[serde(rename = "tipoAtto")]
+    tipo_atto: u8,
+    #[serde(rename = "take")]
+    take: u8,
+    #[serde(rename = "skip")]
+    skip: u8,
+}
+
+impl DelSearchPost {
+    fn from_dlg(doc_id: &DocumentIdentifier) -> Self {
+        Self {
+            num_gen_ini: doc_id.number,
+            num_gen_fin: doc_id.number,
+            anno_gen: doc_id.year,
+            tipo_atto: 2,
+            take: 1,
+            skip: 0,
+        }
+    }
+    fn from_dlc(doc_id: &DocumentIdentifier) -> Self {
+        Self {
+            num_gen_ini: doc_id.number,
+            num_gen_fin: doc_id.number,
+            anno_gen: doc_id.year,
+            tipo_atto: 1,
+            take: 1,
+            skip: 0,
         }
     }
 }
@@ -110,16 +158,27 @@ pub enum SicraError {
 pub struct RequestManager {
     client: Client,
     token: String,
+    base_url: String,
 }
 
 impl RequestManager {
-    pub async fn new(creds: Credentials) -> Result<Self, SicraError> {
+    pub async fn login(
+        username: String,
+        password: String,
+        organization: String,
+    ) -> Result<Self, SicraError> {
         let client = reqwest::Client::new();
+        let body = LoginPost {
+            username,
+            password,
+            alias: format!("{organization}_web"),
+        };
+        let base_url = BASE_URL_TEMPLATE.replace("{organization}", &organization);
         let response = client
-            .post(LOGIN)
+            .post(base_url.clone() + LOGIN_SUFFIX)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
-            .body(serde_json::to_string(&LoginPost::from(creds))?)
+            .body(serde_json::to_string(&body)?)
             .send()
             .await?;
         let token = response
@@ -140,10 +199,24 @@ impl RequestManager {
             .to_str()
             .expect("token should be a valid string")
             .to_owned();
-        Ok(Self { client, token })
+        Ok(Self {
+            client,
+            token,
+            base_url,
+        })
     }
 
-    async fn post(&self, url: &str, body: String) -> Result<Response, reqwest::Error> {
+    pub async fn from_token(token: String, organization: String) -> Result<Self, SicraError> {
+        let client = reqwest::Client::new();
+        let base_url = BASE_URL_TEMPLATE.replace("{organization}", &organization);
+        Ok(Self {
+            client,
+            token,
+            base_url,
+        })
+    }
+
+    async fn post(&self, url: String, body: String) -> Result<Response, reqwest::Error> {
         self.client
             .post(url)
             .header("Accept", "application/json")
@@ -156,7 +229,7 @@ impl RequestManager {
 
     async fn get<T: Serialize + ?Sized>(
         &self,
-        url: &str,
+        url: String,
         query: Option<&T>,
     ) -> Result<Response, reqwest::Error> {
         let partial_req = self
@@ -171,40 +244,56 @@ impl RequestManager {
         complete_req.send().await
     }
 
-    pub async fn find_doc_id(
-        &self,
-        year: Year,
-        prot_number: ProtNumber,
-    ) -> Result<DocId, SicraError> {
+    pub async fn find_prot_doc_id(&self, ident: &DocumentIdentifier) -> Result<DocId, SicraError> {
         let response = self
             .post(
-                SEARCH,
-                serde_json::to_string(&SearchPost::from(year, prot_number))?,
+                self.base_url.clone() + PROT_SEARCH_SUFFIX,
+                serde_json::to_string(&ProtSearchPost::from(ident))?,
             )
             .await?;
 
-        let items: Vec<SearchResponseItem> = serde_json::from_str(&response.text().await?)?;
-
-        if items.len() > 1 {
-            return Err(SicraError::MultipleResults);
-        }
-
-        let Some(item) = items.first() else {
-            return Err(SicraError::NoResults);
-        };
-
-        Ok(item.pkid)
+        parse_response(response).await
     }
 
-    pub async fn find_doc_attachments(&self, doc_id: DocId) -> Result<Vec<Attachment>, SicraError> {
+    pub async fn find_det_doc_id(&self, ident: &DocumentIdentifier) -> Result<DocId, SicraError> {
+        let response = self
+            .post(
+                self.base_url.clone() + DET_SEARCH_SUFFIX,
+                serde_json::to_string(&DetSearchPost::from(ident))?,
+            )
+            .await?;
+
+        parse_response(response).await
+    }
+    async fn find_del_doc_id<T: ?Sized + Serialize>(&self, ident: &T) -> Result<DocId, SicraError> {
+        let response = self
+            .post(
+                self.base_url.clone() + DEL_SEARCH_SUFFIX,
+                serde_json::to_string(ident)?,
+            )
+            .await?;
+
+        parse_response(response).await
+    }
+    pub async fn find_dlc_doc_id(&self, ident: &DocumentIdentifier) -> Result<DocId, SicraError> {
+        let body = DelSearchPost::from_dlc(ident);
+        self.find_del_doc_id(&body).await
+    }
+    pub async fn find_dlg_doc_id(&self, ident: &DocumentIdentifier) -> Result<DocId, SicraError> {
+        let body = DelSearchPost::from_dlg(ident);
+        self.find_del_doc_id(&body).await
+    }
+
+    pub async fn find_doc_attachments(
+        &self,
+        doc_id: DocId,
+        class: &str,
+    ) -> Result<Vec<Attachment>, SicraError> {
         let response = self
             .get(
-                ATTACHMENTS,
+                self.base_url.clone() + ATTACHMENTS_SUFFIX,
                 Some(&[
-                    (
-                        "ownerClassName",
-                        "it.saga.library.gestioneDocumentale.flows.DocDACDocumenti",
-                    ),
+                    ("ownerClassName", class),
                     ("contesto", "D"),
                     ("ownerId", doc_id.to_string().as_str()),
                 ]),
@@ -227,39 +316,19 @@ impl RequestManager {
     ) -> Result<(), SicraError> {
         let mp = indicatif::MultiProgress::new();
         let style = indicatif::ProgressStyle::with_template(
-            "{prefix:30!} [{bar:40.green/white}] {bytes:>8}/{total_bytes:8} {percent:>3}% ETA {eta}",
+            "{prefix:30!} [{bar:40.green/white}] {bytes:>8}/{total_bytes:8}",
         )
         .expect("template should be valid");
         let mut handles = Vec::with_capacity(attachments.len());
 
-        // println!("About to download these files:");
         for att in attachments {
-            // println!(
-            //     "{} of size {} MiB",
-            //     att.document_name,
-            //     (att.document_size as f64 / 1024.0) / 1024.0
-            // );
             let pb = mp.add(ProgressBar::new(att.document_size));
             pb.set_style(style.clone());
             pb.set_prefix(att.document_name.clone());
             handles.push(self.download_attachment(path, att, pb));
         }
-        // println!("Proceed? (Y/n)");
-        // std::io::stdout().flush()?;
 
-        // let mut input = String::new();
-
-        // std::io::stdin().read_line(&mut input)?;
-
-        // let proceed = match input.trim().to_lowercase().as_str() {
-        //     "" | "y" | "yes" => true,
-        //     "n" | "no" => false,
-        //     _ => true,
-        // };
-
-        // if proceed {
         join_all(handles).await;
-        // }
 
         Ok(())
     }
@@ -275,11 +344,16 @@ impl RequestManager {
             document_size: _,
             doc_id: pkid,
         } = attachment;
-        let ticket_response = self.post(TICKET, format!("{{\"pkid\":{pkid}}}")).await?;
+        let ticket_response = self
+            .post(
+                self.base_url.clone() + TICKET_SUFFIX,
+                format!("{{\"pkid\":{pkid}}}"),
+            )
+            .await?;
         let DownloadTicket { ticket }: DownloadTicket =
             serde_json::from_str(&ticket_response.text().await?)?;
-        let url = format!("{DOWNLOAD}{ticket}");
-        let file_response = self.get::<()>(&url, None).await?;
+        let url = format!("{}{ticket}", self.base_url.clone() + DOWNLOAD_SUFFIX);
+        let file_response = self.get::<()>(url, None).await?;
 
         let mut file = tokio::fs::File::create(path.join(document_name)).await?;
         let mut stream = file_response.bytes_stream();
@@ -292,4 +366,21 @@ impl RequestManager {
         pb.finish_with_message("done");
         Ok(())
     }
+
+    pub fn print_token(&self) {
+        println!("{}", self.token);
+    }
+}
+async fn parse_response(response: Response) -> Result<DocNumber, SicraError> {
+    let items: Vec<SearchResponseItem> = serde_json::from_str(&response.text().await?)?;
+
+    if items.len() > 1 {
+        return Err(SicraError::MultipleResults);
+    }
+
+    let Some(item) = items.first() else {
+        return Err(SicraError::NoResults);
+    };
+
+    Ok(item.pkid)
 }

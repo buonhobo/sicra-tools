@@ -1,13 +1,7 @@
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Serialize)]
-pub struct Credentials {
-    pub username: String,
-    pub password: String,
-}
+use serde::Deserialize;
 
 pub type Year = u16;
-pub type ProtNumber = u32;
+pub type DocNumber = u32;
 pub type DocId = u32;
 pub type DocSize = u64;
 
