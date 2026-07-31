@@ -7,6 +7,8 @@ concurrency:
 on:
   push:
     branches: [main]
+    tags:
+      - "v*"
   pull_request:
 
 jobs:
@@ -46,10 +48,31 @@ jobs:
             target/release/sicra-tools
             target/release/sicra-tools.exe
 
-      - name: Upload artifacts
+      - name: Create release
         uses: softprops/action-gh-release@v3
         if: github.ref_type == 'tag'
         with:
           files: |
-            Release.txt
-            LICENSE
+            target/release/sicra-tools
+            target/release/sicra-tools.exe
+
+  release:
+    name: Create release
+    needs: build
+    runs-on: ubuntu-latest
+
+    if: github.ref_type == 'tag'
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifacts@v8
+        with:
+          path: artifacts
+      - name: List files
+        run: find artifacts -type f
+
+      - name: Create GH Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+              artifacts/**/*
